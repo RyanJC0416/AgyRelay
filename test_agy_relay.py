@@ -71,7 +71,23 @@ def test_mcp():
     print(f"[PASS] MCP stdio round-trip ok ({len(names)} tools verified)")
 
 
+def test_gui_env_and_wal_without_shm():
+    # Simulate macOS GUI LaunchServices env (cwd=/, minimal env, LC_ALL=C)
+    r = subprocess.run(
+        ["/usr/bin/python3", BIN, "pack", "latest", "--mode", "mcp", "--json"],
+        cwd="/",
+        env={"HOME": str(Path.home()), "PATH": "/usr/bin:/bin", "LC_ALL": "C", "LANG": "C"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(r.stdout)
+    assert data["conversation_id"] and data["chars"] > 100
+    print(f"[PASS] GUI-env WAL read-only regression ok (target={data['conversation_id'][:8]})")
+
+
 if __name__ == "__main__":
     test_cli()
     test_mcp()
+    test_gui_env_and_wal_without_shm()
     print("ALL CHECKS PASSED")

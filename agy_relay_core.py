@@ -5,6 +5,7 @@ Zero external dependencies (Python 3 stdlib only).
 """
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
@@ -44,27 +45,66 @@ def save_config(cfg: dict) -> None:
     CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def open_db_readonly() -> sqlite3.Connection:
+@contextlib.contextmanager
+def open_db_readonly():
+    """Safely open Antigravity's WAL-mode SQLite DB even when -shm is absent or DB is locked."""
     if not DB_PATH.exists():
         raise FileNotFoundError(f"Antigravity database not found: {DB_PATH}")
+
+    conn = None
+    tmp_dir = None
+    wal_path = Path(str(DB_PATH) + "-wal")
+    shm_path = Path(str(DB_PATH) + "-shm")
+    wal_has_data = wal_path.exists() and wal_path.stat().st_size > 0
+
     try:
-        # Immutable=0 + mode=ro reads WAL safely without taking write locks.
-        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("SELECT 1 FROM conversation_summaries LIMIT 1").fetchone()
-        return conn
-    except sqlite3.OperationalError:
-        # Fallback: copy db + wal/shm to temp dir if actively locked.
-        tmp = Path(tempfile.mkdtemp(prefix="agy_relay_db_"))
-        dst = tmp / "db.sqlite"
-        shutil.copy2(DB_PATH, dst)
-        for suffix in ("-wal", "-shm"):
-            src_s = Path(str(DB_PATH) + suffix)
-            if src_s.exists():
-                shutil.copy2(src_s, Path(str(dst) + suffix))
-        conn = sqlite3.connect(f"file:{dst}?mode=ro", uri=True)
-        conn.row_factory = sqlite3.Row
-        return conn
+        # 1. Fast path when -shm exists: live read-only view including WAL frames.
+        if shm_path.exists():
+            try:
+                c = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=2.0)
+                c.row_factory = sqlite3.Row
+                c.execute("PRAGMA temp_store = MEMORY")
+                c.execute("SELECT 1 FROM conversation_summaries LIMIT 1").fetchone()
+                conn = c
+            except sqlite3.OperationalError:
+                pass
+
+        # 2. Fast path when DB was cleanly checkpointed (no active WAL data): immutable read-only needs no -shm.
+        if conn is None and not wal_has_data:
+            try:
+                c = sqlite3.connect(f"file:{DB_PATH}?mode=ro&immutable=1", uri=True, timeout=2.0)
+                c.row_factory = sqlite3.Row
+                c.execute("PRAGMA temp_store = MEMORY")
+                c.execute("SELECT 1 FROM conversation_summaries LIMIT 1").fetchone()
+                conn = c
+            except sqlite3.OperationalError:
+                pass
+
+        # 3. Bulletproof fallback: copy DB (+wal/shm) to a temp dir and open with query_only=ON
+        #    so SQLite can create its own temp -shm to read WAL frames without touching originals.
+        if conn is None:
+            tmp_dir = tempfile.TemporaryDirectory(prefix="agy_relay_db_")
+            dst = Path(tmp_dir.name) / "db.sqlite"
+            shutil.copy2(DB_PATH, dst)
+            for suffix in ("-wal", "-shm"):
+                src_s = Path(str(DB_PATH) + suffix)
+                if src_s.exists():
+                    shutil.copy2(src_s, Path(str(dst) + suffix))
+            c = sqlite3.connect(str(dst), timeout=2.0)
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA temp_store = MEMORY")
+            c.execute("PRAGMA query_only = ON")
+            conn = c
+
+        yield conn
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if tmp_dir is not None:
+            tmp_dir.cleanup()
 
 
 def decode_uri(uri: str) -> str:
@@ -143,8 +183,7 @@ def list_artifacts(conv_id: str) -> list:
 
 def list_conversations(limit: int = 20, include_subagents: bool = False, exclude_id: str = "") -> list:
     project_map = load_project_workspaces()
-    conn = open_db_readonly()
-    try:
+    with open_db_readonly() as conn:
         where = "title != ''" if include_subagents else "nesting_depth = 0 AND title != ''"
         rows = conn.execute(
             f"""
@@ -157,8 +196,6 @@ def list_conversations(limit: int = 20, include_subagents: bool = False, exclude
             """,
             (limit + 5,),
         ).fetchall()
-    finally:
-        conn.close()
 
     results = []
     for r in rows:
@@ -193,8 +230,7 @@ def get_conversation_meta(conv_id: str) -> dict:
             raise ValueError("No Antigravity conversations found.")
         return convs[0]
     project_map = load_project_workspaces()
-    conn = open_db_readonly()
-    try:
+    with open_db_readonly() as conn:
         r = conn.execute(
             """
             SELECT conversation_id, title, workspace_uris, project_id, step_count,
@@ -204,8 +240,6 @@ def get_conversation_meta(conv_id: str) -> dict:
             """,
             (conv_id,),
         ).fetchone()
-    finally:
-        conn.close()
     if not r:
         raise ValueError(f"Conversation not found: {conv_id}")
     workspaces = parse_workspace_uris(r["workspace_uris"], r["project_id"], project_map)
@@ -588,8 +622,7 @@ def make_return_prompt(conv_id: str) -> str:
 
 
 def search_history(query: str, limit: int = 10) -> list:
-    conn = open_db_readonly()
-    try:
+    with open_db_readonly() as conn:
         rows = conn.execute(
             """
             SELECT conversation_id, title, workspace, last_modified_time,
@@ -603,8 +636,6 @@ def search_history(query: str, limit: int = 10) -> list:
             (query, limit),
         ).fetchall()
         return [dict(r) for r in rows]
-    finally:
-        conn.close()
 
 
 def read_file_slice(path: Path, start_line: int = 1, end_line: int = 200) -> str:

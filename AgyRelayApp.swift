@@ -48,10 +48,22 @@ struct RelayConfig: Decodable {
     var prompt_mode: String
 }
 
+private func summarizeError(_ raw: String) -> String {
+    let lines = raw.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    return String((lines.last ?? raw).prefix(140))
+}
+
 private func runCoreSync(scriptPath: String, args: [String]) -> (Int32, String, String) {
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
     proc.arguments = [scriptPath] + args
+    proc.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+    var env = ProcessInfo.processInfo.environment
+    env["LANG"] = env["LANG"] ?? "en_US.UTF-8"
+    env["LC_ALL"] = env["LC_ALL"] ?? "en_US.UTF-8"
+    env["PYTHONUTF8"] = "1"
+    env["TMPDIR"] = env["TMPDIR"] ?? NSTemporaryDirectory()
+    proc.environment = env
     let outPipe = Pipe()
     let errPipe = Pipe()
     proc.standardOutput = outPipe
@@ -181,7 +193,7 @@ final class RelayStore: ObservableObject {
                         self.selectedId = items.first?.conversation_id
                     }
                 } else {
-                    self.showBanner("读取 Antigravity 对话失败：\(err.prefix(120))", error: true)
+                    self.showBanner("读取 Antigravity 对话失败：\(summarizeError(err))", error: true)
                 }
             }
         }
@@ -202,7 +214,7 @@ final class RelayStore: ObservableObject {
                 self.isLoading = false
                 guard code == 0, let data = out.data(using: .utf8),
                       let res = try? JSONDecoder().decode(PackResult.self, from: data) else {
-                    self.showBanner("打包失败：\(err.prefix(120))", error: true)
+                    self.showBanner("打包失败：\(summarizeError(err))", error: true)
                     return
                 }
                 self.lastHandoffPath = res.handoff_path
@@ -235,7 +247,7 @@ final class RelayStore: ObservableObject {
                     self.copyToClipboard(out.trimmingCharacters(in: .whitespacesAndNewlines))
                     self.showBanner("已复制回流指令，切回 Antigravity 粘贴即可接回进展", error: false)
                 } else {
-                    self.showBanner("生成回流指令失败：\(err.prefix(100))", error: true)
+                    self.showBanner("生成回流指令失败：\(summarizeError(err))", error: true)
                 }
             }
         }
@@ -433,6 +445,9 @@ struct RelayPopoverView: View {
             .padding(12)
         }
         .frame(width: 420)
+        .onAppear {
+            store.refresh()
+        }
     }
 
     private var settingsSection: some View {
