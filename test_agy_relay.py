@@ -64,7 +64,7 @@ def test_mcp():
 
     call_handoff = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "get_agy_handoff", "arguments": {"conversation_id": convs[0]["conversation_id"], "max_turns": 5}}})
     assert call_handoff["result"]["isError"] is False
-    assert "Antigravity → Gemini.app" in call_handoff["result"]["content"][0]["text"]
+    assert "Antigravity → 外部 Agent" in call_handoff["result"]["content"][0]["text"]
 
     proc.stdin.close()
     proc.wait(timeout=5)

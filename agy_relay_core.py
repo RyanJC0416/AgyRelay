@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AgyRelay Core — Offline Antigravity -> Gemini.app handoff engine & stdio MCP server.
+AgyRelay Core — Offline Antigravity -> Any Agent (Gemini.app / OpenCode / Claude / Codex) handoff engine & stdio MCP server.
 Zero external dependencies (Python 3 stdlib only).
 """
 
@@ -500,7 +500,7 @@ def build_handoff_markdown(
 
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     sections = []
-    sections.append(f"# Antigravity → Gemini.app 任务交接包\n")
+    sections.append(f"# Antigravity → 外部 Agent 任务交接包\n")
     sections.append(
         f"- **对话标题**: {meta['title']}\n"
         f"- **Conversation ID**: `{cid}`\n"
@@ -536,7 +536,7 @@ def build_handoff_markdown(
     footer = (
         "\n\n---\n"
         "## 6. 接力与回流约定\n"
-        f"1. 如需修改工作区文件，请先调用 `connect_folders` 连接上述工作区路径。\n"
+        f"1. 如需修改工作区文件，请切换到或连接上述工作区路径（如使用 Gemini.app 可调用 `connect_folders`）。\n"
         f"2. 如需查看某条工具完整输出，可直接读取 `{parsed['full_transcript_path']}` 或上述 Artifacts 原文件。\n"
         f"3. 阶段性完成后，请把你的新改动、结论和待办简洁写入 `{return_path}`，方便 Antigravity 额度恢复后一键接回。\n"
     )
@@ -590,9 +590,9 @@ def write_handoff_pack(conv_id: str = "latest", max_turns: int = 15, max_chars: 
     }
 
 
-def make_gemini_prompt(pack_info: dict, mode: str = "file") -> str:
+def make_handoff_prompt(pack_info: dict, mode: str = "file") -> str:
     ws_part = (
-        "并连接工作区：" + "、".join(pack_info["workspaces"])
+        "工作区路径：" + "、".join(pack_info["workspaces"])
         if pack_info.get("workspaces")
         else "（该对话未绑定固定工作区）"
     )
@@ -600,13 +600,13 @@ def make_gemini_prompt(pack_info: dict, mode: str = "file") -> str:
         return (
             f"请接力我刚才在 Antigravity 里的工作「{pack_info['title']}」：\n"
             f"1. 调用 MCP 工具 `get_agy_handoff(conversation_id=\"{pack_info['conversation_id']}\")` 获取上下文、规则和修改记录；\n"
-            f"2. 按需调用 `connect_folders` {ws_part}；\n"
-            f"3. 用 3-5 行先向我确认当前进度和下一步，然后等我指令或直接继续推进。"
+            f"2. 严格遵守其中的规则，并在对应工作区继续操作（{ws_part}；如使用 Gemini.app 请先 `connect_folders`）；\n"
+            f"3. 先用 3-5 行简述你理解的当前进度与下一步计划，然后继续工作。"
         )
     return (
         f"请接力我刚才在 Antigravity 里的工作「{pack_info['title']}」：\n"
-        f"1. 请读取交接文件 `{pack_info['handoff_path']}`（可用 `view_file` 或 `run_command` 读取全文）；\n"
-        f"2. 严格遵守其中的规则，并按需用 `connect_folders` {ws_part}；\n"
+        f"1. 请读取交接文件 `{pack_info['handoff_path']}` 全文；\n"
+        f"2. 严格遵守其中的规则，并在对应工作区继续操作（{ws_part}；如使用 Gemini.app 请先 `connect_folders`）；\n"
         f"3. 先用 3-5 行简述你理解的当前进度与下一步计划，然后继续工作。"
     )
 
@@ -616,8 +616,8 @@ def make_return_prompt(conv_id: str) -> str:
     cid = meta["conversation_id"]
     ret_path = HANDOFF_DIR / f"return_{cid[:8]}.md"
     return (
-        f"我在 Antigravity 额度耗尽期间切换到了 Gemini.app 继续推进本任务。\n"
-        f"请先读取 `{ret_path}`（以及工作区最新的 git/p4 变更状态），对齐刚才在 Gemini.app 里的进展后继续当前任务。"
+        f"我在 Antigravity 额度耗尽期间切换到了其他 Agent 继续推进本任务。\n"
+        f"请先读取 `{ret_path}`（以及工作区最新的 git/p4 变更状态），对齐刚才的进展后继续当前任务。"
     )
 
 
@@ -797,6 +797,10 @@ def run_mcp_server() -> None:
                 send({"jsonrpc": "2.0", "id": req_id, "result": {}})
             elif method == "tools/list":
                 send({"jsonrpc": "2.0", "id": req_id, "result": {"tools": MCP_TOOLS}})
+            elif method == "resources/list":
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"resources": []}})
+            elif method == "prompts/list":
+                send({"jsonrpc": "2.0", "id": req_id, "result": {"prompts": []}})
             elif method == "tools/call":
                 tname = params.get("name", "")
                 targs = params.get("arguments") or {}
@@ -832,7 +836,7 @@ def main() -> int:
         run_mcp_server()
         return 0
 
-    parser = argparse.ArgumentParser(prog="agy-relay", description="Antigravity -> Gemini.app handoff CLI & MCP server")
+    parser = argparse.ArgumentParser(prog="agy-relay", description="Antigravity -> Any Agent handoff CLI & MCP server")
     parser.add_argument("--mcp", action="store_true", help="Run as stdio MCP server")
     sub = parser.add_subparsers(dest="cmd")
 
@@ -883,12 +887,12 @@ def main() -> int:
             print(md)
             return 0
         info = write_handoff_pack(args.conversation_id, max_turns=args.turns, max_chars=args.max_chars, out_path=args.out)
-        info["prompt"] = make_gemini_prompt(info, mode=args.mode)
+        info["prompt"] = make_handoff_prompt(info, mode=args.mode)
         if args.json:
             print(json.dumps(info, ensure_ascii=False))
         else:
             print(f"Handoff saved: {info['handoff_path']} ({info['chars']} chars)")
-            print("\n--- Paste into Gemini.app ---")
+            print("\n--- Paste into target Agent ---")
             print(info["prompt"])
         return 0
 

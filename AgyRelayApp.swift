@@ -199,7 +199,7 @@ final class RelayStore: ObservableObject {
         }
     }
 
-    func relayToGemini(openApp: Bool) {
+    func relayToAgent(openGemini: Bool) {
         guard let item = selectedConversation else { return }
         isLoading = true
         let script = self.scriptPath
@@ -219,18 +219,18 @@ final class RelayStore: ObservableObject {
                 }
                 self.lastHandoffPath = res.handoff_path
                 self.copyToClipboard(res.prompt)
-                if openApp {
+                if openGemini {
                     let geminiURL = URL(fileURLWithPath: "/Applications/Gemini.app")
                     if FileManager.default.fileExists(atPath: geminiURL.path) {
                         let conf = NSWorkspace.OpenConfiguration()
                         conf.activates = true
                         NSWorkspace.shared.openApplication(at: geminiURL, configuration: conf, completionHandler: nil)
-                        self.showBanner("已生成交接包(\(res.chars)字)并复制指令 → 切到 Gemini.app 按 ⌘V 回车", error: false)
+                        self.showBanner("已打包(\(res.chars)字)并复制指令 → 切到 Gemini.app 按 ⌘V 回车", error: false)
                     } else {
                         self.showBanner("已复制指令，但未找到 /Applications/Gemini.app", error: true)
                     }
                 } else {
-                    self.showBanner("已打包(\(res.chars)字)并复制接力指令", error: false)
+                    self.showBanner("已打包(\(res.chars)字)并复制指令 → 粘贴到任意 Agent 按回车", error: false)
                 }
             }
         }
@@ -287,7 +287,7 @@ struct RelayPopoverView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("AgyRelay")
                         .font(.headline)
-                    Text("Antigravity → Gemini.app 无缝接力")
+                    Text("Antigravity → 其他 Agent 无缝接力")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -398,17 +398,27 @@ struct RelayPopoverView: View {
 
                 HStack(spacing: 8) {
                     Button {
-                        store.relayToGemini(openApp: true)
+                        store.relayToAgent(openGemini: false)
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "paperplane.fill")
-                            Text("一键接力到 Gemini.app")
+                            Image(systemName: "doc.on.doc.fill")
+                            Text("复制至其他 Agent")
                                 .fontWeight(.semibold)
                         }
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
+                    .disabled(store.selectedConversation == nil || store.isLoading)
+
+                    Button {
+                        store.relayToAgent(openGemini: true)
+                    } label: {
+                        Image(systemName: "sparkles")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .help("打包、复制并直接唤起 Gemini.app")
                     .disabled(store.selectedConversation == nil || store.isLoading)
                 }
 
@@ -494,7 +504,7 @@ struct RelayPopoverView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Gemini.app 自定义本地 MCP 命令（可选增强）")
+                Text("通用本地 MCP 命令（Gemini.app / OpenCode / 其他 Agent）")
                     .font(.caption)
                     .fontWeight(.semibold)
                 HStack(spacing: 6) {
@@ -508,7 +518,7 @@ struct RelayPopoverView: View {
                         .cornerRadius(4)
                     Button("复制") {
                         store.copyToClipboard(store.mcpCommand)
-                        store.showBanner("已复制 MCP 命令，可在 Gemini.app 设置中添加自定义 MCP", error: false)
+                        store.showBanner("已复制 MCP 命令，可配入 Gemini.app / OpenCode 等 Agent", error: false)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
